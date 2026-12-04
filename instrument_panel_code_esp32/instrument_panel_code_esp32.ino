@@ -1,202 +1,6 @@
-/***********************************************************************************************
-************************************************************************************************
-******************* CODE SHOULD BE REWRITTEN TO USE RTOS NATIVE ON ESP32 ***********************
-****************** ORIGINAL CODE COMMENTED OUT TO BE USED AS REFERENCE ONLY ********************
-*********************** RTOS CODE BEGINS AFTER COMMENTED OUT SECTION ***************************
-************************************************************************************************
-************************************************************************************************
-
-void scanFaultDetection(){
-  *read light input pins to see if any lights are currently on
-  if yes scan the i2c current sensor for that light
-  if current is below threshold for a light, set the warning light red
-  if the current is normal, set the light a standard color, green for turn signal, blue for high/low beams, none for brakes
-  ~9 amps for low beam, ~ 10 amps for high beam
-  ~1 amp for tail lights, ~4 amps for brake lights, ~2 amps for turn light*
-}
-
-void generateTone(){
-  //code not needed for turn or hazard signal, speaker will click on its own
-  //rapid beeping for distance warning from ultrasonic sensor
-  //slow beeping for gauge warning, if red light is triggered
-}
-
-void readUltraSonic(){
-  //read data from sensor
-  //convert distance to "real life values" for demo
-}
-
-void checkPowerOnOff(){
-  bool checkKey = digitalRead(SwtichedSense); //check if key has been switched off
-  if(checkKey == LOW){  //if yes begin shutdown
-    //sweep all gauges to 0 position
-    writeEEPROM();  //write milage to EEPROM
-    digitalWrite(PowerOnOff, LOW);  //shut down
-  }
-}
-
-void readEEPROM(){
-  //read values stored in EEPROM
-  //compare values in both chips
-  //if one is higher than the other use the higher value and save to both
-  //store read value in VARIABLE to use durring operation
-}
-
-void writeEEPROM(){*
-  if(current value is greater than the stored value){
-    //write current value of milage to both EEPROMs via wear leveling algorithm
-    //write current trip value to main EEPROM via wear leveling, no need to backup trip reading
-  }
-  //else do nothing*
-}
-
-void setLEDs(*add variables here if needed*){
-  *This may not work as a standalone function
-  if not, split the code for each LED to its own function
-  using neopixel leds for warning lights
-  using argb strip for backlights
-  use adafruit libray
-
-  sets backlight on if headlights are on
-  set backilight off if headligths are off
-  set gauge lights to white if headlights are on and no warning conditions
-  set gauge lights to off if headlights are off and no warning conditions
-
-  set batt light to red if voltage is too low or too high
-  set oil light to red if pressure is too low or too high
-  set temp light to yellow if too low, red if too high
-  set fuel light to yellow if too low
-  *
-}
-
-void speed(){*
-  //Read raw ADC values (0-4095 for ESP32)
-  //change to VSS sensor, or simulated signal
-  SpdVal = analogRead(SpdPot);
-  
-  /*template for speed signal calculation, change variables to match
-  //Count pulses and calculate speed
-  if (SpdVal == HIGH) {
-    vssCount++;
-  }
-  //Calculate speed based on VSS pulses (example: 8000 pulses per mile, actual value depends on sensor)
-  //8000 can be used if signal is simulated for demo
-  float speedCalc = (vssCount / 8000.0) * 3600 / ((millis() - lastVSSTime) / 1000.0);*  
-
-  //Map from 0-4095 to servo ranges (in degrees)
-  //change SpdVal to speedCalc
-  Speed = map(SpdVal, 0, 4095, SPDMIN, SPDMAX);
-  servoSpd.write(Speed);
-  delay(10);
-  //Display output
-  Serial.print(" Spd:");
-  Serial.print(Speed);
-}
-
-void tach(){
-  //Read raw ADC values (0-4095 for ESP32)
-  //read value form 'Tach" pin on distributor
-  //or from simulated signal for demo
-  TachVal = analogRead(TachPot);
-  //Map from 0-4095 to servo ranges (in degrees)
-  RPM = map(TachVal, 0, 4095, TACHMIN, TACHMAX);
-  servoTach.write(RPM);
-  //Display output
-  Serial.print(" Tach:");
-  Serial.println(RPM);
-}
-
-void temp(){
-  //Read raw value from temp sensor
-  TempVal = analogRead(TempSense);
-  //prevents a divide-by-zero error
-  if (TempVal == 0){
-    servoTemp.write(TEMPMIN); 
-    return; 
-  }
-  //Convert ADC reading to resistance (560Ω pull-up)
-  float resistance = 560.0 * ((4095.0 / TempVal) - 1.0);
-  //Map resistance to pressure (PSI) using lookup table
-  //78Ω@ 130*, 50Ω@ 160*, 26Ω@ 200*, 16Ω@ 230*, 10Ω@ 250*
-  if(resistance >= 78) Temp = 5;
-  else if (resistance >= 50) Temp = map(resistance, 50, 78, 15, 5);
-  else if (resistance >= 26) Temp = map(resistance, 26, 50, 45, 15);
-  else if (resistance >= 16) Temp = map(resistance, 16, 26, 70, 45);
-  else if (resistance >= 10) Temp= map(resistance, 10, 16, 85, 70);
-  else                       Temp = 85;
-  // Map PSI to servo angle and write
-  Temp = map(Temp, 0, 85, TEMPMIN, TEMPMAX);
-  servoTemp.write(Temp);  
-}
-
-void fuelLevel(){
-  //Read raw value from level sensor
-  FuelVal = analogRead(FuelSense);
-  //prevents a divide-by-zero error
-  if (FuelVal == 0){
-    servoFuel.write(FUELMIN); 
-    return; 
-  }
-  //Convert ADC reading to resistance (560Ω pull-up)
-  float resistance = 560.0 * ((4095.0 / FuelVal) - 1.0);
-  //Map resistance to pressure (PSI) using lookup table
-  //78Ω@ Empty, 50Ω@ 1/4, 26Ω@ 1/2, 16Ω@ 3/4, 10Ω@ Full
-  if(resistance >= 78) FuelLevel = 5;
-  else if (resistance >= 50) FuelLevel = map(resistance, 50, 78, 15, 5);
-  else if (resistance >= 26) FuelLevel = map(resistance, 26, 50, 45, 15);
-  else if (resistance >= 16) FuelLevel = map(resistance, 16, 26, 70, 45);
-  else if (resistance >= 10) FuelLevel = map(resistance, 10, 16, 85, 70);
-  else                       FuelLevel = 85;
-  // Map PSI to servo angle and write
-  FuelLevel = map(FuelLevel, 0, 85, FUELMIN, FUELMAX);
-  servoFuel.write(FuelLevel);
-}
-
-void oilPress(){
-  //Read raw value from pressure sensor
-  OilVal = analogRead(OilSense);
-  //prevents a divide-by-zero error
-  if (OilVal == 0){
-    servoOil.write(OILMIN); 
-    return; 
-  }
-  //Convert ADC reading to resistance (560Ω pull-up)
-  float resistance = 560.0 * ((4095.0 / OilVal) - 1.0);
-  //Map resistance to pressure (PSI) using lookup table
-  //78Ω@5psi, 50Ω@15psi, 26Ω@45psi, 16Ω@70psi, 10Ω@85psi
-  if(resistance >= 78) OilPress = 5;
-  else if (resistance >= 50) OilPress = map(resistance, 50, 78, 15, 5);
-  else if (resistance >= 26) OilPress = map(resistance, 26, 50, 45, 15);
-  else if (resistance >= 16) OilPress = map(resistance, 16, 26, 70, 45);
-  else if (resistance >= 10) OilPress = map(resistance, 10, 16, 85, 70);
-  else                       OilPress = 85;
-  // Map PSI to servo angle and write
-  OilPress = map(OilPress, 0, 85, OILMIN, OILMAX);
-  servoOil.write(OilPress); 
-}
-
-void startupAnimation(){
-  //Startup Animation
-  //Set all warning lights on
-  //Sweep from 0 to max for all gauges
-  //Set all warnign lights to white
-  //Sweep from max to 0 for all gauges
-}
-
-************************************************************************************************
-************************************************************************************************
-********************************* END ORIGINAL CODE ********************************************
-******************************** RTOS CODE BEGINS BELOW ****************************************
-***************** DELETE ORIGINAL CODE SECTIONS AS RTOS SECTIONS COMPLETED *********************
-************************************************************************************************
-***********************************************************************************************/
-
 // ─────────────────────────────────────────────
 //  INCLUDES
 // ─────────────────────────────────────────────
-
-// (ESP32Servo removed — the gauge motors are now 28BYJ-48 steppers driven through
-// three 74HC595 shift registers + L293D drivers, so no PWM/servo library is needed.)
 
 // Adafruit_NeoPixel: Drives WS2812B addressable RGB LEDs over a single data wire.
 // Handles the precise timing protocol required by NeoPixels.
@@ -210,7 +14,7 @@ void startupAnimation(){
 // The gauge potentiometers now feed into an ADS1015 instead of the ESP32's
 // own analogRead() pins, so this library replaces the built-in ADC calls.
 #include <Adafruit_ADS1X15.h>
-
+                                                                                                                                                                                                                                                 
 // Adafruit_GFX: Base graphics library providing text, shapes, and drawing primitives.
 // Required by Adafruit_ST7789 — it acts as the abstract drawing layer.
 #include <Adafruit_GFX.h>
@@ -222,6 +26,15 @@ void startupAnimation(){
 // SPI: Arduino's built-in SPI (Serial Peripheral Interface) library.
 // Required to configure and use the hardware SPI bus that drives both TFT displays.
 #include <SPI.h>
+
+// driver/i2s.h: ESP-IDF I2S driver. Streams 16-bit samples by DMA to the
+// MAX98357A class-D amplifier, so audio generation never blocks other tasks.
+// Arduino-ESP32 core 3.x (ESP-IDF 5) removed the legacy driver/i2s.h, so the
+#include <driver/i2s_std.h>
+
+// esp_timer_get_time(): 64-bit microsecond timer, safe to call from an ISR.
+// Used to timestamp the VSS and tach edges.
+#include <esp_timer.h>
 
 // ─────────────────────────────────────────────
 //  STEPPER MOTOR DEFINITIONS (6x 28BYJ-48, one L293D each)
@@ -330,7 +143,7 @@ const uint8_t STEP_SEQ[8] = {
 };
 
 // Runtime stepper state. Position is in half-steps from the home stop.
-// target is written by the pot readers / sweep logic, pos by the stepping loop.
+// target is written by the pot readers / VSS-tach frequency logic, pos by the stepping loop.
 volatile int32_t stepperPos[NUM_STEPPERS]    = {0, 0, 0, 0, 0, 0};
 volatile int32_t stepperTarget[NUM_STEPPERS] = {0, 0, 0, 0, 0, 0};
 uint8_t stepperPhase[NUM_STEPPERS]           = {0, 0, 0, 0, 0, 0};
@@ -346,8 +159,9 @@ uint8_t stepperPhase[NUM_STEPPERS]           = {0, 0, 0, 0, 0, 0};
 //  Batt (stepper index 5) is also driven live, but from a fixed 51k/10k
 //  resistor divider straight off VAA (battery voltage) rather than a pot —
 //  there are only three physical potentiometers on this board.
-//  Speed and Tach (indices 2, 3) have no sender wired up at all and just
-//  sweep — see stepperTask().
+//  Speed and Tach (indices 2, 3) are not pot-driven; they follow the VSS and
+//  tach frequency inputs — see the SPEED (VSS) AND TACH SIGNAL INPUTS block
+//  below and updateSpeedTachTargets().
 //  None of these four inputs use the ESP32's own ADC pins — they wire
 //  into an ADS1015 I2C ADC breakout board (address 0x48), channels A0–A3.
 //  ALERT, A+, and A- on the breakout are left unconnected.
@@ -381,10 +195,63 @@ const int POT_ADC_MAX[4] = {4095, 4095, 4095, 4095};
 // Tach sit in the middle, so the pot slots are not a contiguous 0–3 range.
 const int POT_STEPPER_INDEX[4] = {0, 1, 4, 5};
 
-// The two steppers that are NOT potentiometer-driven. Speed (index 2) and
-// Tach (index 3) have no real sender signal wired up, so they instead
-// sweep between home and full scale to show the motors are alive.
-const int SWEEP_STEPPER_INDEX[2] = {2, 3};
+// ─────────────────────────────────────────────
+//  SPEED (VSS) AND TACH SIGNAL INPUTS
+//  Speed (stepper index 2) and Tach (stepper index 3) are driven by square-wave
+//  signals whose FREQUENCY is measured on two GPIOs:
+//    VSS_INPUT_PIN  <- vehicle speed sensor (or the VSS/Tach simulator's VSS output)
+//    TACH_INPUT_PIN <- tach signal          (or the simulator's Tach output)
+//  Share GND between the simulator and this board. Signals must be 3.3 V logic;
+//  use a level shifter / divider for 5 V or 12 V sources (the S2 is NOT 5 V tolerant).
+//  Pins 10 and 11 are unused elsewhere in this sketch.
+//
+//  Conversion equations (same as the simulator, solved for MPH / RPM):
+//    MPH = (VSS_Hz * 3600) / (PPR * FDR * (63360 / (pi * TireDia)))
+//    RPM = (Freq_Hz * 60) / (Cylinders / RevsPerIgnition)
+// ─────────────────────────────────────────────
+#define VSS_INPUT_PIN        10
+#define TACH_INPUT_PIN       11
+
+#define SPEED_STEPPER_INDEX  2
+#define TACH_STEPPER_INDEX   3
+
+// Speed calibration
+const float VSS_PULSES_PER_REV   = 16.0f;   // VSS pulses per driveshaft revolution
+const float FINAL_DRIVE_RATIO    = 3.0f;
+const float TIRE_DIAMETER_IN     = 24.0f;
+const float SPEED_FULL_SCALE_MPH = 160.0f;  // needle at full travel
+
+// Tach calibration
+const float NUM_CYLINDERS        = 8.0f;
+const float REVS_PER_IGNITION    = 2.0f;
+const float TACH_FULL_SCALE_RPM  = 8000.0f; // needle at full travel
+
+// Frequency measurement tuning
+#define FREQ_SAMPLE_MS       50       // how often the frequency is recomputed
+#define FREQ_TIMEOUT_US      300000UL // no edge for this long = signal lost = 0 Hz
+#define FREQ_MIN_EDGE_US     100      // ignore edges closer than this (glitch filter, ~10 kHz max)
+const float FREQ_ALPHA       = 0.35f; // low-pass on the measured Hz (1.0 = none, lower = smoother)
+
+// Per-input capture state. edgeCount / lastEdgeUs are written by the ISR;
+// everything else is touched only by stepperTask.
+struct FreqInput {
+  volatile uint32_t edgeCount;   // total rising edges seen
+  volatile uint32_t lastEdgeUs;  // timestamp of the most recent edge (us)
+  uint32_t prevCount;            // edgeCount at the previous sample
+  uint32_t prevEdgeUs;           // lastEdgeUs at the previous sample
+  bool     haveBaseline;         // true once prevCount/prevEdgeUs are valid
+  float    rawHz;                // last unfiltered measurement
+  float    hz;                   // filtered frequency
+};
+FreqInput vssIn  = {0, 0, 0, 0, false, 0.0f, 0.0f};
+FreqInput tachIn = {0, 0, 0, 0, false, 0.0f, 0.0f};
+
+// Spinlock so the task reads edgeCount + lastEdgeUs as a consistent pair.
+portMUX_TYPE freqMux = portMUX_INITIALIZER_UNLOCKED;
+
+// Latest converted values (for debug output).
+volatile float speedMph = 0.0f;
+volatile float tachRpm  = 0.0f;
 
 // ─────────────────────────────────────────────
 //  NEOPIXEL DEFINITIONS
@@ -497,6 +364,68 @@ TaskHandle_t hPowerTask;
 // corresponds to roughly 5 m round trip, beyond the sensor's usable ~4 m
 // range, so a valid reading is never cut off early.
 #define ULTRASONIC_TIMEOUT_US  30000UL
+
+// Distance thresholds (cm) shared by the TFT colors and the beeper.
+//   < ULTRA_RED_CM    -> red    (fast beeping)
+//   < ULTRA_YELLOW_CM -> yellow (slower beeping)
+#define ULTRA_RED_CM           15.0f
+#define ULTRA_YELLOW_CM        50.0f
+
+// How often the dedicated ultrasonic task takes a reading. HC-SR04 needs
+// >= 60 ms between pings; 100 ms gives 10 Hz, fast enough for 5 beeps/s.
+#define ULTRASONIC_PERIOD_MS   100
+
+// ─────────────────────────────────────────────
+//  AUDIO DEFINITIONS  (Adafruit MAX98357A I2S amp, mono)
+// ─────────────────────────────────────────────
+#define AUDIO_DIN_PIN          33    // I2S data out  -> amp DIN
+#define AUDIO_SD_MODE_PIN      12    // amp shutdown / channel select (HIGH = on)
+#define AUDIO_BCLK_PIN         13    // I2S bit clock -> amp BCLK
+#define AUDIO_LRCLK_PIN        14    // I2S word select -> amp LRC
+
+#define AUDIO_SAMPLE_RATE      16000 // Hz; plenty for tones below ~3 kHz
+#define AUDIO_FRAMES           128   // frames per DMA block (8 ms at 16 kHz)
+#define AUDIO_VOLUME_PCT       60    // master volume 0-100
+
+// Turn-signal "tick-tock": TICK (higher) when the lamp comes ON,
+// TOCK (lower) when it goes OFF. Short decaying burst, like a relay.
+#define TICK_HZ                2000
+#define TOCK_HZ                1200
+#define CLICK_MS               40
+#define CLICK_DECAY_Q16        65000 // per-sample decay (65536 = none); ~-45 dB over CLICK_MS
+
+// Gauge warning beeps (worst of the four gauges)
+#define GAUGE_BEEP_HZ          880
+#define GAUGE_BEEP_MS          150
+#define GAUGE_YELLOW_INTERVAL_MS 5000  // one beep every 5 s
+#define GAUGE_RED_INTERVAL_MS    1000  // one beep every 1 s
+
+// Distance warning beeps
+#define DIST_BEEP_HZ           2000
+#define DIST_BEEP_MS           80
+#define DIST_YELLOW_INTERVAL_MS  500   // 2 beeps per second
+#define DIST_RED_INTERVAL_MS     200   // 5 beeps per second
+
+// Beep envelope (avoids pops at start/end of each tone)
+#define AUDIO_ATTACK_MS        5
+#define AUDIO_RELEASE_MS       15
+
+// Events sent to the audio task through its queue
+#define AUDIO_EV_TICK          0
+#define AUDIO_EV_TOCK          1
+
+TaskHandle_t hAudioTask;
+TaskHandle_t hUltrasonicTask;
+QueueHandle_t audioQueue = NULL;
+
+// Alert levels published to the audio task: 0 = none, 1 = yellow, 2 = red.
+volatile uint8_t gaugeAlertLevel    = 0;   // written by neoTask
+volatile uint8_t distanceAlertLevel = 0;   // written by ultrasonicTask
+// Latest distance reading (cm, -1 = no echo), written by ultrasonicTask.
+volatile float   ultrasonicCM       = -1.0f;
+// Set by stepperTask once the first real pot readings exist, so the gauges'
+// power-up position (0 = "red") doesn't trigger beeps during homing.
+volatile bool    gaugesValid        = false;
 
 // ─────────────────────────────────────────────
 //  TFT DISPLAY DEFINITIONS
@@ -867,9 +796,9 @@ void tftShowUltrasonic(Adafruit_ST7789 &tft, float distanceCM) {
   // Mirrors the "rapid beeping for distance warning" idea already noted
   // elsewhere in this sketch (see generateTone()) — red/yellow/green gives
   // the same at-a-glance urgency cue visually.
-  if (distanceCM < 15.0) {
+  if (distanceCM < ULTRA_RED_CM) {
     tft.setTextColor(ST77XX_RED);
-  } else if (distanceCM < 50.0) {
+  } else if (distanceCM < ULTRA_YELLOW_CM) {
     tft.setTextColor(ST77XX_YELLOW);
   } else {
     tft.setTextColor(ST77XX_GREEN);
@@ -886,6 +815,268 @@ void tftShowUltrasonic(Adafruit_ST7789 &tft, float distanceCM) {
   tft.print("(");
   tft.print(distanceCM / 2.54, 1);
   tft.print(" in)");
+}
+
+// ════════════════════════════════════════════════════════════
+//  FREERTOS TASK: ULTRASONIC
+//  Reads the HC-SR04 at 10 Hz (the display task only redraws at 1 Hz, which
+//  is far too slow for a 5-beeps-per-second warning). Publishes the latest
+//  distance plus a debounced alert level (0 none / 1 yellow / 2 red) that
+//  the audio task uses. A level change must be seen on 2 consecutive
+//  readings, which filters out the odd bad HC-SR04 ping.
+// ════════════════════════════════════════════════════════════
+void ultrasonicTask(void *param) {
+  uint8_t level = 0, pendingLevel = 0, pendingCount = 0;
+
+  for (;;) {
+    float d = readUltrasonicDistanceCM();
+    ultrasonicCM = d;
+
+    uint8_t raw = 0;
+    if (d >= 0) {
+      if (d < ULTRA_RED_CM)         raw = 2;
+      else if (d < ULTRA_YELLOW_CM) raw = 1;
+    }
+
+    if (raw == level) {
+      pendingCount = 0;
+    } else {
+      if (raw == pendingLevel) pendingCount++;
+      else { pendingLevel = raw; pendingCount = 1; }
+      if (pendingCount >= 2) { level = raw; pendingCount = 0; }
+    }
+    distanceAlertLevel = level;
+
+    vTaskDelay(pdMS_TO_TICKS(ULTRASONIC_PERIOD_MS));
+  }
+}
+
+// ════════════════════════════════════════════════════════════
+//  AUDIO ENGINE  (MAX98357A over I2S)
+//
+//  Two tone "voices" are mixed together:
+//    VOICE_CLICK : turn-signal tick/tock (fast exponential decay)
+//    VOICE_BEEP  : gauge / distance beeps (attack - sustain - release)
+//  Samples come from a sine lookup table with integer math only, because the
+//  ESP32-S2 has no hardware FPU and calling sinf() 16000x/s would be too slow.
+//  All voice state is touched ONLY by audioTask; other tasks send events
+//  through audioQueue or publish the volatile alert levels above.
+// ════════════════════════════════════════════════════════════
+
+#define VOICE_BEEP         0
+#define VOICE_CLICK        1
+#define SINE_TABLE_BITS    9
+#define SINE_TABLE_SIZE    (1 << SINE_TABLE_BITS)
+
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+static i2s_chan_handle_t i2sTx = NULL;   // I2S TX channel (new driver)
+#endif
+
+static int16_t  sineTable[SINE_TABLE_SIZE];
+static bool     vActive[2];
+static uint32_t vPhase[2];       // 32-bit phase accumulator
+static uint32_t vPhaseInc[2];    // phase added per sample (sets the pitch)
+static int32_t  vLeft[2];        // samples remaining
+static int32_t  vEnv[2];         // envelope, Q15 (0..32767)
+static uint32_t vDecay[2];       // nonzero = exponential-decay (click) voice
+static int32_t  vAttack[2];      // envelope step per sample while attacking
+static int32_t  vRelSamples[2];  // length of the release at the end
+static int32_t  vRelStep[2];     // envelope step per sample while releasing
+
+// Starts (or restarts) a tone on voice v. decayQ16 != 0 selects the click shape.
+static void voiceStart(int v, uint32_t hz, uint32_t ms, uint32_t decayQ16) {
+  vActive[v]   = false;
+  vPhase[v]    = 0;
+  vPhaseInc[v] = (uint32_t)(((uint64_t)hz << 32) / AUDIO_SAMPLE_RATE);
+  vLeft[v]     = (int32_t)((uint32_t)AUDIO_SAMPLE_RATE * ms / 1000);
+  vDecay[v]    = decayQ16;
+  if (decayQ16) {
+    vEnv[v] = 32767;
+  } else {
+    int32_t att = AUDIO_SAMPLE_RATE * AUDIO_ATTACK_MS / 1000;
+    int32_t rel = AUDIO_SAMPLE_RATE * AUDIO_RELEASE_MS / 1000;
+    vEnv[v]        = 0;
+    vAttack[v]     = 32767 / att;
+    vRelSamples[v] = rel;
+    vRelStep[v]    = 32767 / rel;
+  }
+  vActive[v] = true;
+}
+
+// Fills 'frames' stereo frames. The same sample goes to both channels so the
+// amp's channel-select/mix setting on SD_MODE makes no difference.
+static void audioRender(int16_t *out, int frames) {
+  for (int n = 0; n < frames; n++) {
+    int32_t mix = 0;
+    for (int v = 0; v < 2; v++) {
+      if (!vActive[v]) continue;
+      if (vLeft[v] <= 0) { vActive[v] = false; continue; }
+
+      mix += ((int32_t)sineTable[vPhase[v] >> (32 - SINE_TABLE_BITS)] * vEnv[v]) >> 15;
+      vPhase[v] += vPhaseInc[v];
+      vLeft[v]--;
+
+      if (vDecay[v]) {
+        vEnv[v] = (int32_t)(((uint32_t)vEnv[v] * vDecay[v]) >> 16);
+      } else if (vLeft[v] > vRelSamples[v]) {
+        vEnv[v] += vAttack[v];
+        if (vEnv[v] > 32767) vEnv[v] = 32767;
+      } else {
+        vEnv[v] -= vRelStep[v];
+        if (vEnv[v] < 0) vEnv[v] = 0;
+      }
+    }
+    mix = (mix * AUDIO_VOLUME_PCT) / 100;
+    if (mix > 32767)  mix = 32767;
+    if (mix < -32768) mix = -32768;
+    out[2 * n]     = (int16_t)mix;
+    out[2 * n + 1] = (int16_t)mix;
+  }
+}
+
+// Called by other tasks (turnSignalTask): on = true -> TICK, false -> TOCK.
+// Non-blocking; if the queue is full the click is simply dropped.
+void audioTurnClick(bool on) {
+  if (audioQueue == NULL) return;
+  uint8_t ev = on ? AUDIO_EV_TICK : AUDIO_EV_TOCK;
+  xQueueSend(audioQueue, &ev, 0);
+}
+
+// Decides when the next warning beep is due. Distance warnings take priority
+// over gauge warnings (a nearby obstacle is more urgent): while a distance
+// alert is active, gauge beeps are held off and resume right after it clears.
+static void audioUpdateBeeps(uint32_t now) {
+  static uint8_t  gLast = 0, dLast = 0;
+  static uint32_t gTime = 0, dTime = 0;
+
+  uint8_t d = distanceAlertLevel;
+  uint8_t g = gaugeAlertLevel;
+
+  if (d) {
+    uint32_t interval = (d >= 2) ? DIST_RED_INTERVAL_MS : DIST_YELLOW_INTERVAL_MS;
+    // Beep immediately when an alert starts, then every 'interval' ms.
+    if (dLast == 0 || (now - dTime) >= interval) {
+      voiceStart(VOICE_BEEP, DIST_BEEP_HZ, DIST_BEEP_MS, 0);
+      dTime = now;
+    }
+    dLast = d;
+    gLast = 0;
+  } else {
+    dLast = 0;
+    if (g) {
+      uint32_t interval = (g >= 2) ? GAUGE_RED_INTERVAL_MS : GAUGE_YELLOW_INTERVAL_MS;
+      if (gLast == 0 || (now - gTime) >= interval) {
+        voiceStart(VOICE_BEEP, GAUGE_BEEP_HZ, GAUGE_BEEP_MS, 0);
+        gTime = now;
+      }
+      gLast = g;
+    } else {
+      gLast = 0;
+    }
+  }
+}
+
+// Installs the I2S driver and enables the amp. Returns false on failure.
+bool audioBegin() {
+  // Keep the amp shut down while the I2S clocks are started.
+  pinMode(AUDIO_SD_MODE_PIN, OUTPUT);
+  digitalWrite(AUDIO_SD_MODE_PIN, LOW);
+
+  for (int i = 0; i < SINE_TABLE_SIZE; i++) {
+    sineTable[i] = (int16_t)(32767.0f * sinf((2.0f * PI * i) / SINE_TABLE_SIZE));
+  }
+
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  // ── New I2S driver (core 3.x): create a TX channel, then configure it as
+  // standard Philips I2S, 16-bit stereo (same sample on both channels). ──
+  i2s_chan_config_t chanCfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+  chanCfg.dma_desc_num  = 4;
+  chanCfg.dma_frame_num = AUDIO_FRAMES;
+  chanCfg.auto_clear    = true;   // underrun = silence, not repeated noise
+  if (i2s_new_channel(&chanCfg, &i2sTx, NULL) != ESP_OK) {
+    Serial.println("  WARNING: I2S channel create failed - no audio");
+    return false;
+  }
+
+  i2s_std_config_t stdCfg = {
+    .clk_cfg  = I2S_STD_CLK_DEFAULT_CONFIG(AUDIO_SAMPLE_RATE),
+    .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+    .gpio_cfg = {
+      .mclk = I2S_GPIO_UNUSED,                  // MAX98357A needs no master clock
+      .bclk = (gpio_num_t)AUDIO_BCLK_PIN,
+      .ws   = (gpio_num_t)AUDIO_LRCLK_PIN,
+      .dout = (gpio_num_t)AUDIO_DIN_PIN,
+      .din  = I2S_GPIO_UNUSED,
+      .invert_flags = { .mclk_inv = false, .bclk_inv = false, .ws_inv = false },
+    },
+  };
+  if (i2s_channel_init_std_mode(i2sTx, &stdCfg) != ESP_OK ||
+      i2s_channel_enable(i2sTx) != ESP_OK) {
+    Serial.println("  WARNING: I2S init failed - no audio");
+    return false;
+  }
+#else
+  i2s_config_t cfg = {};
+  cfg.mode                 = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX);
+  cfg.sample_rate          = AUDIO_SAMPLE_RATE;
+  cfg.bits_per_sample      = I2S_BITS_PER_SAMPLE_16BIT;
+  cfg.channel_format       = I2S_CHANNEL_FMT_RIGHT_LEFT;   // stereo frames, same data both sides
+  cfg.communication_format = I2S_COMM_FORMAT_STAND_I2S;
+  cfg.intr_alloc_flags     = ESP_INTR_FLAG_LEVEL1;
+  cfg.dma_buf_count        = 4;
+  cfg.dma_buf_len          = AUDIO_FRAMES;
+  cfg.use_apll             = false;
+  cfg.tx_desc_auto_clear   = true;                         // underrun = silence, not repeated noise
+
+  if (i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL) != ESP_OK) {
+    Serial.println("  WARNING: I2S driver install failed - no audio");
+    return false;
+  }
+
+  i2s_pin_config_t pins = {};
+  pins.mck_io_num   = I2S_PIN_NO_CHANGE;   // MAX98357A needs no master clock
+  pins.bck_io_num   = AUDIO_BCLK_PIN;
+  pins.ws_io_num    = AUDIO_LRCLK_PIN;
+  pins.data_out_num = AUDIO_DIN_PIN;
+  pins.data_in_num  = I2S_PIN_NO_CHANGE;
+  if (i2s_set_pin(I2S_NUM_0, &pins) != ESP_OK) {
+    Serial.println("  WARNING: I2S pin setup failed - no audio");
+    return false;
+  }
+  i2s_zero_dma_buffer(I2S_NUM_0);
+#endif
+
+  audioQueue = xQueueCreate(8, sizeof(uint8_t));
+
+  // SD_MODE high (> 1.4 V): amp on. Identical data on both channels, so the
+  // mono output is correct whichever channel the amp picks.
+  digitalWrite(AUDIO_SD_MODE_PIN, HIGH);
+  return true;
+}
+
+// FreeRTOS task: runs the sound events, schedules beeps, renders a block and
+// hands it to the I2S DMA. i2s_write() blocks while the DMA buffers are full,
+// which paces the loop at the audio rate (and yields the CPU to other tasks).
+void audioTask(void *param) {
+  int16_t buf[AUDIO_FRAMES * 2];
+
+  for (;;) {
+    uint8_t ev;
+    while (xQueueReceive(audioQueue, &ev, 0) == pdTRUE) {
+      if (ev == AUDIO_EV_TICK) voiceStart(VOICE_CLICK, TICK_HZ, CLICK_MS, CLICK_DECAY_Q16);
+      else                     voiceStart(VOICE_CLICK, TOCK_HZ, CLICK_MS, CLICK_DECAY_Q16);
+    }
+
+    audioUpdateBeeps(millis());
+    audioRender(buf, AUDIO_FRAMES);
+
+    size_t written = 0;
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+    i2s_channel_write(i2sTx, buf, sizeof(buf), &written, portMAX_DELAY);
+#else
+    i2s_write(I2S_NUM_0, buf, sizeof(buf), &written, portMAX_DELAY);
+#endif
+  }
 }
 
 // ════════════════════════════════════════════════════════════
@@ -967,12 +1158,122 @@ void stepperHomeAll() {
 }
 
 // ════════════════════════════════════════════════════════════
+//  VSS / TACH FREQUENCY CAPTURE
+//  Each input timestamps every rising edge in an ISR. Every FREQ_SAMPLE_MS
+//  the stepper task computes the frequency as
+//      (edges since last sample) / (time between the last edge of each sample)
+//  which is exact over whole periods and keeps ~1 Hz resolution even at
+//  low frequencies, unlike simply counting edges in a fixed gate time.
+// ════════════════════════════════════════════════════════════
+
+// Shared edge handler. IRAM_ATTR keeps it runnable while flash cache is off.
+void IRAM_ATTR freqEdge(FreqInput &f) {
+  uint32_t now = (uint32_t)esp_timer_get_time();
+  // Glitch filter: drop edges implausibly close to the previous one.
+  if (f.edgeCount != 0 && (uint32_t)(now - f.lastEdgeUs) < FREQ_MIN_EDGE_US) return;
+  f.lastEdgeUs = now;
+  f.edgeCount  = f.edgeCount + 1;
+}
+
+void IRAM_ATTR isr_vss() {
+  portENTER_CRITICAL_ISR(&freqMux);
+  freqEdge(vssIn);
+  portEXIT_CRITICAL_ISR(&freqMux);
+}
+
+void IRAM_ATTR isr_tach() {
+  portENTER_CRITICAL_ISR(&freqMux);
+  freqEdge(tachIn);
+  portEXIT_CRITICAL_ISR(&freqMux);
+}
+
+// Updates f.hz from the edges captured since the previous call. Call it at a
+// steady rate (FREQ_SAMPLE_MS). Returns the filtered frequency in Hz.
+float freqUpdate(FreqInput &f) {
+  uint32_t count, lastUs;
+  portENTER_CRITICAL(&freqMux);
+  count  = f.edgeCount;
+  lastUs = f.lastEdgeUs;
+  portEXIT_CRITICAL(&freqMux);
+
+  uint32_t nowUs = (uint32_t)esp_timer_get_time();
+
+  if (count == 0 || (uint32_t)(nowUs - lastUs) > FREQ_TIMEOUT_US) {
+    // Never seen a signal, or it has gone quiet: 0 Hz. Re-baseline so the first
+    // edges after the signal returns are not averaged across the long gap.
+    f.rawHz = 0.0f;
+    f.haveBaseline = false;
+  } else if (!f.haveBaseline) {
+    f.prevCount    = count;
+    f.prevEdgeUs   = lastUs;
+    f.haveBaseline = true;
+  } else if (count != f.prevCount) {
+    uint32_t dtUs = lastUs - f.prevEdgeUs;
+    if (dtUs > 0) {
+      f.rawHz = (float)(count - f.prevCount) * 1000000.0f / (float)dtUs;
+    }
+    f.prevCount  = count;
+    f.prevEdgeUs = lastUs;
+  }
+  // else: no new edge this sample but the signal is not stale yet (very low
+  // frequency); keep the previous measurement.
+
+  if (f.rawHz == 0.0f) f.hz = 0.0f;                       // drop to zero immediately
+  else                  f.hz += FREQ_ALPHA * (f.rawHz - f.hz);
+  return f.hz;
+}
+
+// Frequency -> MPH (VSS equation solved for speed).
+float vssHzToMph(float hz) {
+  float revsPerMile = 63360.0f / (PI * TIRE_DIAMETER_IN);   // wheel revs per mile
+  return (hz * 3600.0f) / (VSS_PULSES_PER_REV * FINAL_DRIVE_RATIO * revsPerMile);
+}
+
+// Frequency -> RPM (tach equation).
+float tachHzToRpm(float hz) {
+  return (hz * 60.0f) / (NUM_CYLINDERS / REVS_PER_IGNITION);
+}
+
+// Converts value (0..fullScale) to a half-step target for stepper idx.
+int32_t valueToSteps(float value, float fullScale, int idx) {
+  float frac = value / fullScale;
+  if (frac < 0.0f) frac = 0.0f;
+  if (frac > 1.0f) frac = 1.0f;
+  return (int32_t)(frac * (float)STEPPER_SWEEP_STEPS[idx] + 0.5f);
+}
+
+// Sets stepper idx's target, ignoring tiny changes except at the end stops
+// (same rule the pot-driven gauges use).
+void setTargetWithDeadband(int idx, int32_t newTarget) {
+  int32_t diff = newTarget - stepperTarget[idx];
+  if (diff < 0) diff = -diff;
+  if (diff >= STEPPER_DEADBAND || newTarget == 0 || newTarget == STEPPER_SWEEP_STEPS[idx]) {
+    stepperTarget[idx] = newTarget;
+  }
+}
+
+// Measures both signals and points the Speed and Tach needles at the result.
+void updateSpeedTachTargets() {
+  float vssHz  = freqUpdate(vssIn);
+  float tachHz = freqUpdate(tachIn);
+
+  speedMph = vssHzToMph(vssHz);
+  tachRpm  = tachHzToRpm(tachHz);
+
+  setTargetWithDeadband(SPEED_STEPPER_INDEX,
+                        valueToSteps(speedMph, SPEED_FULL_SCALE_MPH, SPEED_STEPPER_INDEX));
+  setTargetWithDeadband(TACH_STEPPER_INDEX,
+                        valueToSteps(tachRpm, TACH_FULL_SCALE_RPM, TACH_STEPPER_INDEX));
+}
+
+// ════════════════════════════════════════════════════════════
 //  FREERTOS TASK: STEPPERS
 //  Oil, Fuel, Temp, Batt (indices 0, 1, 4, 5): needle target follows their
 //    potentiometers (Batt reads the fixed VAA divider, not a real pot).
-//  Speed, Tach (indices 2, 3): sweep home → full scale → home. The 28BYJ-48
-//    is far slower than the old servos, so one pass now takes a few seconds
-//    instead of 1 second.
+//  Speed, Tach (indices 2, 3): needle target follows the frequency measured
+//    on VSS_INPUT_PIN / TACH_INPUT_PIN (see updateSpeedTachTargets()).
+//  Note the 28BYJ-48 limits needle slew to 1000/STEPPER_STEP_MS half-steps
+//    per second, so a full-scale jump takes roughly 1.5-2 s.
 // ════════════════════════════════════════════════════════════
 
 // Reads potentiometer slot i (0=Oil,1=Fuel,2=Temp,3=Batt — see POT_PINS),
@@ -1032,6 +1333,10 @@ void stepperTask(void *param) {
 
   int potCounter = 0;
 
+  // Timers for the Speed/Tach frequency update and its serial readout.
+  uint32_t lastFreqMs      = millis();
+  uint32_t lastFreqPrintMs = millis();
+
   // Infinite loop — FreeRTOS tasks must never return, so they loop forever.
   for (;;) {
     // ── Oil, Fuel, Temp, Batt: update targets from the pots ──
@@ -1048,14 +1353,22 @@ void stepperTask(void *param) {
         }
       }
     }
+    gaugesValid = true;   // first pot pass is done; gauge alerts (LEDs + beeps) are now meaningful
     potCounter = (potCounter + 1) % POT_EVERY;
 
-    // ── Speed, Tach: bounce between home and full scale ──
-    // When a needle arrives at its target, send it the other way.
-    for (int idx : SWEEP_STEPPER_INDEX) {
-      if (stepperPos[idx] == stepperTarget[idx]) {
-        stepperTarget[idx] = (stepperTarget[idx] == 0) ? STEPPER_SWEEP_STEPS[idx] : 0;
-      }
+    // ── Speed, Tach: follow the measured VSS and tach signal frequencies ──
+    // Recomputed every FREQ_SAMPLE_MS; the needles then slew to the new targets
+    // at the normal stepping rate below.
+    if ((millis() - lastFreqMs) >= FREQ_SAMPLE_MS) {
+      lastFreqMs = millis();
+      updateSpeedTachTargets();
+    }
+
+    // Periodic readout of the decoded signals (every 500 ms).
+    if ((millis() - lastFreqPrintMs) >= 500) {
+      lastFreqPrintMs = millis();
+      Serial.printf("[SIGNAL] VSS %7.1f Hz -> %6.1f MPH | Tach %7.1f Hz -> %5.0f RPM\n",
+                    vssIn.hz, speedMph, tachIn.hz, tachRpm);
     }
 
     // ── Take one half-step on every motor that needs it, update the '595s ──
@@ -1122,6 +1435,9 @@ void neoTask(void *param) {
     // INPUT_PULLUP means the pin rests HIGH; pressing the button pulls it
     // LOW through GND, so LOW == pressed, HIGH == released.
     // If your buttons are wired to VCC instead of GND, change LOW to HIGH.
+    // Worst gauge state this tick (0 none, 1 yellow, 2 red) for the audio task.
+    uint8_t worstGauge = 0;
+
     lowBeamState = (digitalRead(BTN_LED7_PIN) == HIGH); //true = low beams on
     highBeamState = (digitalRead(BTN_LED8_PIN) == HIGH);  //true = high beams on
 
@@ -1162,7 +1478,15 @@ void neoTask(void *param) {
       // Write the computed status color into the NeoPixel buffer for this LED.
       // strip.show() at the end of the loop pushes all buffered changes at once.
       strip.setPixelColor(i, color);
+
+      // Track the most severe gauge for the warning beeper.
+      uint8_t level = (nearestEdgePercent <= 10) ? 2 : (nearestEdgePercent <= 20) ? 1 : 0;
+      if (level > worstGauge) worstGauge = level;
     }
+
+    // Publish for audioTask. Held at 0 until the first real pot readings exist
+    // so the power-up position (0 = "red") doesn't beep during homing.
+    gaugeAlertLevel = gaugesValid ? worstGauge : 0;
 
     // ── LEDs 7–8 (indices 6–7): hardware interrupt button indicators ──
 
@@ -1200,6 +1524,7 @@ void turnSignalTask(void *pvParameters) {
     // Reads the current state of the Left and Right turn signals
     // Only one can be ON at any time based on the physical desgin of the switch
     // Both can be OFF at the same time
+    bool prevAnyOn = leftLedOn || rightLedOn;   // lamp state before this flash step
     leftTurnState  = (digitalRead(BTN_LED5_PIN) == HIGH);
     rightTurnState = (digitalRead(BTN_LED6_PIN) == HIGH);
 
@@ -1222,6 +1547,13 @@ void turnSignalTask(void *pvParameters) {
     } else {/*if right turn signal is OFF*/
       rightLedOn = false;
       strip.setPixelColor(5, 0);
+    }
+
+    // Tick-tock: while a signal is engaged, TICK (high) as the lamp turns ON
+    // and TOCK (low) as it turns OFF. Releasing the switch makes no sound.
+    bool nowAnyOn = leftLedOn || rightLedOn;
+    if ((leftTurnState || rightTurnState) && nowAnyOn != prevAnyOn) {
+      audioTurnClick(nowAnyOn);
     }
 
     strip.show();
@@ -1325,7 +1657,8 @@ void eepromDisplayTask(void *param) {
     // of the EEPROM 0x51 read-back it used to show. EEPROM 0x51 is still
     // written/read above so that chip keeps getting exercised on the bus —
     // its value just isn't drawn on-screen anymore.
-    float distanceCM = readUltrasonicDistanceCM();
+    // Latest reading from ultrasonicTask (which samples at 10 Hz for the beeper).
+    float distanceCM = ultrasonicCM;
     tftShowUltrasonic(tft1, distanceCM);
 
     // Print the same information to Serial for monitoring/debugging over USB.
@@ -1574,6 +1907,16 @@ void setup() {
   // Attach the ISR for LED 6's button on GPIO 21 using the same strategy.
   attachInterrupt(digitalPinToInterrupt(BTN_LED6_PIN), isr_btn6, CHANGE);
 
+  // ── VSS and tach signal inputs ──
+  // Pull-down so an unconnected input reads as "no signal" (0 Hz) instead of
+  // picking up noise. If your real sensor is open-collector, use an external
+  // pull-up to 3.3 V and change these to INPUT.
+  Serial.println("Init VSS / tach inputs...");
+  pinMode(VSS_INPUT_PIN,  INPUT_PULLDOWN);
+  pinMode(TACH_INPUT_PIN, INPUT_PULLDOWN);
+  attachInterrupt(digitalPinToInterrupt(VSS_INPUT_PIN),  isr_vss,  RISING);
+  attachInterrupt(digitalPinToInterrupt(TACH_INPUT_PIN), isr_tach, RISING);
+
   // ── Stepper drivers (74HC595 chain -> L293D -> 28BYJ-48) ──
   // The shift registers sit on the same SPI bus as the TFTs (tftSPI.begin()
   // has already run above), with CS2 / GPIO15 acting as their latch (RCLK).
@@ -1601,6 +1944,10 @@ void setup() {
     digitalWrite(STEPPER_OE_PIN, LOW);
   }
 
+  // ── Audio (MAX98357A over I2S) ──
+  Serial.println("Init audio...");
+  bool audioOk = audioBegin();
+
   Serial.println("Launching FreeRTOS tasks...\n");
 
   // Create the stepper task and assign it to the FreeRTOS scheduler.
@@ -1621,6 +1968,15 @@ void setup() {
   xTaskCreate(turnSignalTask,    "TurnSignalTask", 2048, NULL, 1, &hTurnSignalTask);  
 
   xTaskCreate(powerTask, "PowerTask", 2048, NULL, 1, &hPowerTask);
+
+  // Ultrasonic sampling (10 Hz) feeds both the TFT and the distance beeper.
+  xTaskCreate(ultrasonicTask, "UltrasonicTask", 2048, NULL, 1, &hUltrasonicTask);
+
+  // Audio runs one priority level above the others so its DMA buffer is
+  // refilled on time (it spends nearly all its time blocked in i2s_write).
+  if (audioOk) {
+    xTaskCreate(audioTask, "AudioTask", 4096, NULL, 2, &hAudioTask);
+  }
 
   // Confirm all tasks have been submitted to the scheduler.
   // At this point FreeRTOS begins preemptively running all three tasks concurrently.
