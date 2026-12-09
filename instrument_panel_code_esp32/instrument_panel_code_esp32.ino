@@ -365,11 +365,24 @@ TaskHandle_t hPowerTask;
 // range, so a valid reading is never cut off early.
 #define ULTRASONIC_TIMEOUT_US  30000UL
 
-// Distance thresholds (cm) shared by the TFT colors and the beeper.
-//   < ULTRA_RED_CM    -> red    (fast beeping)
-//   < ULTRA_YELLOW_CM -> yellow (slower beeping)
-#define ULTRA_RED_CM           15.0f
-#define ULTRA_YELLOW_CM        50.0f
+// Bench scale: every 1 cm the sensor measures represents 1 ft on the road.
+#define ULTRASONIC_FT_PER_CM   1.0f
+
+// Stopping distance model (speed in mph, result in ft):
+//   d = 1.47 * V * t  +  V^2 / (30 * (f + G))
+//       (reaction)       (braking)
+#define REACTION_TIME_S        2.5f
+#define ROAD_FRICTION          0.7f
+#define ROAD_GRADE             0.0f   // decimal: +0.05 = 5% uphill, -0.05 = 5% downhill
+
+// Alert thresholds, relative to the stopping distance at the current speed:
+//   obstacle <= stopping distance                      -> red    (fast beeping)
+//   obstacle <= stopping distance * STOP_YELLOW_FACTOR -> yellow (slower beeping)
+#define STOP_YELLOW_FACTOR     1.25f  // "close" = within 25% beyond stopping distance
+#define STOP_MIN_SPEED_MPH     1.0f   // below this the vehicle is treated as stopped
+
+// How often the TFT distance screen is refreshed.
+#define ULTRASONIC_DRAW_MS     200
 
 // How often the dedicated ultrasonic task takes a reading. HC-SR04 needs
 // >= 60 ms between pings; 100 ms gives 10 Hz, fast enough for 5 beeps/s.
@@ -421,8 +434,10 @@ QueueHandle_t audioQueue = NULL;
 // Alert levels published to the audio task: 0 = none, 1 = yellow, 2 = red.
 volatile uint8_t gaugeAlertLevel    = 0;   // written by neoTask
 volatile uint8_t distanceAlertLevel = 0;   // written by ultrasonicTask
-// Latest distance reading (cm, -1 = no echo), written by ultrasonicTask.
-volatile float   ultrasonicCM       = -1.0f;
+// Latest scaled obstacle distance (ft, -1 = no echo) and the stopping distance
+// (ft) it was compared against, both written by ultrasonicTask.
+volatile float   obstacleFt         = -1.0f;
+volatile float   stoppingFt         = 0.0f;
 // Set by stepperTask once the first real pot readings exist, so the gauges'
 // power-up position (0 = "red") doesn't trigger beeps during homing.
 volatile bool    gaugesValid        = false;
@@ -760,91 +775,100 @@ float readUltrasonicDistanceCM() {
   return (duration * 0.0343f) / 2.0f;
 }
 
-// Renders the HC-SR04 distance reading onto one TFT display. Used for
-// Display 1 (tft1 / CS1) in place of the EEPROM 0x51 read-back it used
-// to show.
-// tft:        reference to the display object to draw on
-// distanceCM: measured distance in centimeters, or -1.0 if out of range
-void tftShowUltrasonic(Adafruit_ST7789 &tft, float distanceCM) {
-  // Clear the screen before drawing the new frame.
-  tft.fillScreen(ST77XX_BLACK);
+// Draws one text row padded with spaces to a fixed width. The black text
+// background overwrites the previous value, so no screen clear (and no
+// flicker) is needed between refreshes.
+void tftPrintRow(Adafruit_ST7789 &tft, int16_t y, uint8_t size,
+                 uint16_t color, const char *text) {
+  char row[24];
+  int width = 228 / (6 * size);          // characters that fit from x = 6
+  snprintf(row, sizeof(row), "%-*.*s", width, width, text);
+  tft.setTextColor(color, ST77XX_BLACK);
+  tft.setTextSize(size);
+  tft.setCursor(6, y);
+  tft.print(row);
+}
 
-  // ── Header row ──
-  tft.setTextColor(ST77XX_CYAN);
-  tft.setTextSize(2);
-  tft.setCursor(10, 10);
-  tft.print("HC-SR04 Distance");
+// Renders the obstacle / stopping distance screen on Display 1 (240x135).
+// distanceFt: scaled obstacle distance, or -1.0 if out of range
+// stopFt:     stopping distance at the current speed
+// mph:        speed from the VSS input
+// level:      0 = clear, 1 = yellow, 2 = red (same level the beeper uses)
+void tftShowUltrasonic(Adafruit_ST7789 &tft, float distanceFt, float stopFt,
+                       float mph, uint8_t level) {
+  uint16_t color = (level >= 2) ? ST77XX_RED
+                 : (level == 1) ? ST77XX_YELLOW
+                 : ST77XX_GREEN;
+  char buf[24];
 
-  // ── Pin row: shows which GPIOs are wired, for traceability at a glance ──
-  tft.setTextColor(ST77XX_YELLOW);
-  tft.setTextSize(2);
-  tft.setCursor(10, 50);
-  tft.print("Trig:16 Echo:38");
+  tftPrintRow(tft, 4, 2, ST77XX_CYAN, "Obstacle Distance");
 
-  if (distanceCM < 0) {
-    // No echo received within the timeout — out of range or sensor fault.
-    tft.setTextColor(ST77XX_RED);
-    tft.setTextSize(3);
-    tft.setCursor(10, 100);
-    tft.print("Out of");
-    tft.setCursor(10, 130);
-    tft.print("Range");
-    return;
-  }
-
-  // ── Value row: distance shown large, color-coded by proximity ──
-  // Mirrors the "rapid beeping for distance warning" idea already noted
-  // elsewhere in this sketch (see generateTone()) — red/yellow/green gives
-  // the same at-a-glance urgency cue visually.
-  if (distanceCM < ULTRA_RED_CM) {
-    tft.setTextColor(ST77XX_RED);
-  } else if (distanceCM < ULTRA_YELLOW_CM) {
-    tft.setTextColor(ST77XX_YELLOW);
+  if (distanceFt < 0) {
+    tftPrintRow(tft, 28, 4, ST77XX_WHITE, "No echo");
   } else {
-    tft.setTextColor(ST77XX_GREEN);
+    snprintf(buf, sizeof(buf), "%.1f ft", distanceFt);
+    tftPrintRow(tft, 28, 4, color, buf);
   }
-  tft.setTextSize(4);
-  tft.setCursor(10, 100);
-  tft.print(distanceCM, 1);
-  tft.print("cm");
 
-  // ── Secondary row: same value in inches for cross-reference ──
-  tft.setTextColor(ST77XX_WHITE);
-  tft.setTextSize(2);
-  tft.setCursor(10, 160);
-  tft.print("(");
-  tft.print(distanceCM / 2.54, 1);
-  tft.print(" in)");
+  snprintf(buf, sizeof(buf), "Stop:  %.0f ft", stopFt);
+  tftPrintRow(tft, 68, 2, ST77XX_WHITE, buf);
+  snprintf(buf, sizeof(buf), "Speed: %.1f mph", mph);
+  tftPrintRow(tft, 90, 2, ST77XX_WHITE, buf);
+
+  const char *status = (level >= 2)      ? "STOP! BRAKE NOW"
+                     : (level == 1)      ? "CAUTION"
+                     : (distanceFt < 0)  ? "OUT OF RANGE"
+                     : "CLEAR";
+  tftPrintRow(tft, 114, 2, (distanceFt < 0) ? ST77XX_WHITE : color, status);
+}
+
+// ════════════════════════════════════════════════════════════
+//  STOPPING DISTANCE
+// ════════════════════════════════════════════════════════════
+
+// Reaction distance + braking distance, in feet, for a speed in mph.
+float stoppingDistanceFt(float mph) {
+  if (mph < STOP_MIN_SPEED_MPH) return 0.0f;
+  float reactionFt = 1.47f * mph * REACTION_TIME_S;
+  float brakingFt  = (mph * mph) / (30.0f * (ROAD_FRICTION + ROAD_GRADE));
+  return reactionFt + brakingFt;
+}
+
+// 0 = clear, 1 = yellow (close), 2 = red (at or inside stopping distance).
+uint8_t distanceLevel(float distanceFt, float stopFt) {
+  if (distanceFt < 0 || stopFt <= 0) return 0;   // no target, or not moving
+  if (distanceFt <= stopFt)                      return 2;
+  if (distanceFt <= stopFt * STOP_YELLOW_FACTOR) return 1;
+  return 0;
 }
 
 // ════════════════════════════════════════════════════════════
 //  FREERTOS TASK: ULTRASONIC
-//  Reads the HC-SR04 at 10 Hz (the display task only redraws at 1 Hz, which
-//  is far too slow for a 5-beeps-per-second warning). Publishes the latest
-//  distance plus a debounced alert level (0 none / 1 yellow / 2 red) that
-//  the audio task uses. A level change must be seen on 2 consecutive
-//  readings, which filters out the odd bad HC-SR04 ping.
+//  Reads the HC-SR04 at 10 Hz, computes the stopping distance from the VSS
+//  speed (speedMph, written by stepperTask) and publishes the distances plus
+//  a debounced alert level (0 none / 1 yellow / 2 red) used by both the TFT
+//  and the audio task. A level change must be seen on 2 consecutive readings,
+//  which filters out the odd bad HC-SR04 ping.
 // ════════════════════════════════════════════════════════════
 void ultrasonicTask(void *param) {
-  uint8_t level = 0, pendingLevel = 0, pendingCount = 0;
+  uint8_t level = 0, prevRaw = 0;
 
   for (;;) {
-    float d = readUltrasonicDistanceCM();
-    ultrasonicCM = d;
+    float cm = readUltrasonicDistanceCM();
+    float ft = (cm < 0) ? -1.0f : cm * ULTRASONIC_FT_PER_CM;
+    float stopFt = stoppingDistanceFt(speedMph);
+    obstacleFt = ft;
+    stoppingFt = stopFt;
 
-    uint8_t raw = 0;
-    if (d >= 0) {
-      if (d < ULTRA_RED_CM)         raw = 2;
-      else if (d < ULTRA_YELLOW_CM) raw = 1;
-    }
+    uint8_t raw = distanceLevel(ft, stopFt);
 
-    if (raw == level) {
-      pendingCount = 0;
-    } else {
-      if (raw == pendingLevel) pendingCount++;
-      else { pendingLevel = raw; pendingCount = 1; }
-      if (pendingCount >= 2) { level = raw; pendingCount = 0; }
-    }
+    // Rise once two readings in a row are above the current level (even if one
+    // says yellow and the other red); fall once two in a row are below it.
+    uint8_t lower  = (raw < prevRaw) ? raw : prevRaw;
+    uint8_t higher = (raw > prevRaw) ? raw : prevRaw;
+    if      (lower  > level) level = lower;
+    else if (higher < level) level = higher;
+    prevRaw = raw;
     distanceAlertLevel = level;
 
     vTaskDelay(pdMS_TO_TICKS(ULTRASONIC_PERIOD_MS));
@@ -1625,6 +1649,9 @@ void eepromDisplayTask(void *param) {
   // from value0 on the display — if both showed the same number, you couldn't tell them apart.
   uint8_t value1 = 128; // Different starting value for EEPROM 0x51
 
+  // Clear the boot label once; the distance screen then redraws in place.
+  tft1.fillScreen(ST77XX_BLACK);
+
   // Infinite loop — continuously cycles through write → read → display → increment.
   for (;;) {
     // ── Write to both EEPROMs ──
@@ -1653,30 +1680,30 @@ void eepromDisplayTask(void *param) {
     // The helper function clears the screen and lays out the address and value in color-coded text.
     tftShowEEPROM(tft0, EEPROM_ADDR_0, addr0, readBack0);
 
-    // Display 1 (tft1 / CS1) now shows the HC-SR04 distance reading instead
-    // of the EEPROM 0x51 read-back it used to show. EEPROM 0x51 is still
-    // written/read above so that chip keeps getting exercised on the bus —
-    // its value just isn't drawn on-screen anymore.
-    // Latest reading from ultrasonicTask (which samples at 10 Hz for the beeper).
-    float distanceCM = ultrasonicCM;
-    tftShowUltrasonic(tft1, distanceCM);
+    // Display 1 (tft1 / CS1) shows the obstacle / stopping distance screen
+    // instead of the EEPROM 0x51 read-back. EEPROM 0x51 is still written/read
+    // above so that chip keeps getting exercised on the bus.
+    // It is drawn in the wait loop below so it refreshes faster than 1 Hz.
+    float distanceFt = obstacleFt;
 
     // Print the same information to Serial for monitoring/debugging over USB.
     // %02X formats the address as a 2-digit uppercase hex value (e.g., "0A" not "A").
     // %d formats the value as a decimal integer for easy comparison with the TFT readout.
-    if (distanceCM < 0) {
+    if (distanceFt < 0) {
       Serial.printf("[EEPROM] 0x50 @ 0x%02X = %d  |  0x51 @ 0x%02X = %d  |  [HC-SR04] out of range\n",
                     addr0, readBack0, addr1, readBack1);
     } else {
-      Serial.printf("[EEPROM] 0x50 @ 0x%02X = %d  |  0x51 @ 0x%02X = %d  |  [HC-SR04] %.1f cm\n",
-                    addr0, readBack0, addr1, readBack1, distanceCM);
+      Serial.printf("[EEPROM] 0x50 @ 0x%02X = %d  |  0x51 @ 0x%02X = %d  |  [HC-SR04] %.1f ft (stop %.0f ft @ %.1f mph)\n",
+                    addr0, readBack0, addr1, readBack1, distanceFt, stoppingFt, speedMph);
     }
 
-    // Wait 1 second before the next write cycle.
-    // This makes each EEPROM write event visible on the TFT long enough to read,
-    // and also prevents writing too rapidly (the EEPROM could handle faster with care,
-    // but 1 Hz is appropriate for a human-observable hardware test).
-    vTaskDelay(pdMS_TO_TICKS(1000));
+    // Wait 1 second before the next write cycle, so each EEPROM write stays
+    // readable and the chip is not written too rapidly. The distance screen
+    // keeps refreshing during the wait.
+    for (int t = 0; t < 1000; t += ULTRASONIC_DRAW_MS) {
+      tftShowUltrasonic(tft1, obstacleFt, stoppingFt, speedMph, distanceAlertLevel);
+      vTaskDelay(pdMS_TO_TICKS(ULTRASONIC_DRAW_MS));
+    }
 
     // ── Increment address and value for next cycle ──
 
