@@ -1,4 +1,4 @@
-    /*
+ /*
   VSS + Tachometer Signal Simulator
   Board: ESP32-S2 (Arduino-ESP32 core 2.x or 3.x)
 

@@ -180,14 +180,25 @@ Adafruit_ADS1015 ads;
 // 51k/10k divider off VAA — no pot), AIN2=Fuel (RV2), AIN3=Oil (RV3).
 const int POT_PINS[4] = {3, 2, 0, 1};
 
-// Per-channel ADC calibration. Leave at 0/4095 initially; if a pot does not
-// quite reach an endpoint, replace these with the observed raw values printed
-// by the stepper task. Each channel remains independently calibrated.
-// NOTE: these assume the ADS1015 gain is set to GAIN_ONE (±4.096V full-scale)
-// in setup(), which keeps its 12-bit single-ended output in the same 0–4095
-// range this code already expects.
+// Per-channel ADC calibration. If a pot does not quite reach an endpoint,
+// replace these with the observed raw values printed on the [GAUGE] serial
+// lines. Each channel remains independently calibrated.
+// NOTE: the ADS1015 result is a SIGNED 12-bit number, so a single-ended input
+// only uses the positive half: 0..2047. With GAIN_ONE (set in setup()),
+// 2047 = 4.096 V. (The old 0..4095 range meant a pot could only ever move its
+// needle about halfway.) If your pots run from 3.3 V, the top of the pot reads
+// about 1650 — put that observed value here for full needle travel.
 const int POT_ADC_MIN[4] = {0, 0, 0, 0};
-const int POT_ADC_MAX[4] = {4095, 4095, 4095, 4095};
+const int POT_ADC_MAX[4] = {2047, 2047, 2047, 2047};
+
+// Set false if the ADS1015 does not answer at boot. While false the pot
+// gauges hold their last position instead of freezing the stepper task, and
+// the stepper task retries the ADS1015 every ADS_RETRY_MS.
+volatile bool adsOk = false;
+#define ADS_RETRY_MS        2000
+// Longest wait for one ADS1015 conversion (one takes ~1 ms at the default
+// 1600 samples/s). A read that takes longer is treated as a failure.
+#define ADS_READ_TIMEOUT_MS 10
 
 // Maps each "pot slot" above (0=Oil, 1=Fuel, 2=Temp, 3=Batt — same order as
 // POT_PINS) to that gauge's actual index within the stepper arrays
@@ -203,14 +214,14 @@ const int POT_STEPPER_INDEX[4] = {0, 1, 4, 5};
 //    TACH_INPUT_PIN <- tach signal          (or the simulator's Tach output)
 //  Share GND between the simulator and this board. Signals must be 3.3 V logic;
 //  use a level shifter / divider for 5 V or 12 V sources (the S2 is NOT 5 V tolerant).
-//  Pins 10 and 11 are unused elsewhere in this sketch.
+//  Per the schematic: "Speed Adjusted" = GPIO 41, "Tach Adjusted" = GPIO 42.
 //
 //  Conversion equations (same as the simulator, solved for MPH / RPM):
 //    MPH = (VSS_Hz * 3600) / (PPR * FDR * (63360 / (pi * TireDia)))
 //    RPM = (Freq_Hz * 60) / (Cylinders / RevsPerIgnition)
 // ─────────────────────────────────────────────
-#define VSS_INPUT_PIN        10
-#define TACH_INPUT_PIN       11
+#define VSS_INPUT_PIN        41
+#define TACH_INPUT_PIN       42
 
 #define SPEED_STEPPER_INDEX  2
 #define TACH_STEPPER_INDEX   3
@@ -283,8 +294,8 @@ const uint32_t LED_COLORS[5] = {
 
 // ─────────────────────────────────────────────
 //  BUTTON / INTERRUPT DEFINITIONS
-//  GPIO 18 drives LED 5 (strip index 4).
-//  GPIO 21 drives LED 6 (strip index 5).
+//  GPIO 37 (left turn) drives LED 5 (strip index 4).
+//  GPIO 36 (right turn) drives LED 6 (strip index 5).
 //  Both pins use the internal pull-up resistor so no external
 //  resistor is needed; pressing the button pulls the line LOW.
 // ─────────────────────────────────────────────
@@ -305,10 +316,31 @@ const uint32_t LED_COLORS[5] = {
 // Same wiring convention as BTN_LED8_PIN.
 #define BTN_LED8_PIN   34
 
+// GPIO pin for the hazard light switch. Same wiring convention as the turn
+// signal inputs: the pin reads HIGH when the hazard switch is ON.
+#define BTN_HAZARD_PIN 39
+
+// PLACEHOLDER: brake light input ("Brake Adjusted" on the schematic).
+// Assumed HIGH = brake pedal pressed, same convention as the other inputs.
+// The state is read into brakeState but nothing uses it yet.
+#define BRAKE_PIN      35
+
+// PLACEHOLDER: trip odometer reset button ("Trip Reset" on the schematic).
+// Assumed HIGH = button pressed. The state is read into tripResetState but
+// nothing uses it yet.
+#define TRIP_RESET_PIN 21
+
 // Color applied to LEDs 5 and 6 when their respective button is held.
 // 0xFF0000 is the green entry already defined in LED_COLORS[] (index 2).
 // Using the same constant keeps the color consistent across the codebase.
 #define TURN_LED_COLOR  0xFF0000   // Green (matches LED_COLORS[2])
+
+// Color applied to the turn LED on the side of the active turn signal when
+// the hazards are also on (the other side keeps flashing green).
+// This strip's red and green channels are swapped (see LED_COLORS[]), so the
+// value is written as 0xGGRRBB: half red + full blue = purple.
+// Use 0x00FFFF instead for a brighter magenta.
+#define HAZARD_TURN_LED_COLOR  0x0080FF   // Purple
 
 // Defines a half second flash timer for the Turn LEDs
 #define FLASH_INTERVAL_MS 500
@@ -444,8 +476,9 @@ volatile bool    gaugesValid        = false;
 
 // ─────────────────────────────────────────────
 //  TFT DISPLAY DEFINITIONS
-//  Both displays share: DA(MOSI)=39, DC=41, BL=42, CL(SCK)=46
-//  CS: Display 0 = GPIO 34, Display 1 = GPIO 26
+//  Both displays share: DA(MOSI)=GPIO 3, DC=GPIO 2, CL(SCK)=GPIO 7
+//  (no backlight pin; BL is not wired to the ESP32)
+//  CS: Display 0 = GPIO 5 (CS0), Display 1 = GPIO 4 (CS1)
 // ─────────────────────────────────────────────
 
 // MOSI (Master Out Slave In) pin — carries pixel data FROM the ESP32 TO the displays.
@@ -524,15 +557,26 @@ TaskHandle_t hTurnSignalTask;
 //  read must go back to actual memory to get the latest value.
 // ─────────────────────────────────────────────
 
-// True while the GPIO 18 button is physically held down.
+// True while the GPIO 37 (left turn) button is physically held down.
 // Updated unconditionally on every neoTask tick by polling the pin directly,
 // so the LED state always matches the live hardware level regardless of any
 // interrupt timing edge cases.
 volatile bool leftTurnState = false;
 
-// True while the GPIO 21 button is physically held down.
+// True while the GPIO 36 (right turn) button is physically held down.
 // Same polling strategy as btn5State.
 volatile bool rightTurnState = false;
+
+// True while the hazard switch (GPIO 39) is ON.
+volatile bool hazardState = false;
+
+// PLACEHOLDER: true while the brake input (GPIO 35) is active.
+// Updated by neoTask polling. TODO: drive a brake indicator / brake lights.
+volatile bool brakeState = false;
+
+// PLACEHOLDER: true while the trip reset button (GPIO 21) is pressed.
+// Updated by neoTask polling. TODO: reset the trip odometer on a press.
+volatile bool tripResetState = false;
 
 // Variable to define whether or not the left turn LED is currently ON
 // used to determine flashing based on FLASH_INTERVAL_MS 
@@ -542,11 +586,11 @@ volatile bool leftLedOn = false;
 // used to determine flashing based on FLASH_INTERVAL_MS 
 volatile bool rightLedOn = false;
 
-// True while the GPIO 46 button is physically held down.
+// True while the GPIO 40 (low beam) button is physically held down.
 // Same polling strategy as lowBeamState.
 volatile bool lowBeamState = false;
 
-// True while the GPIO 38 button is physically held down.
+// True while the GPIO 34 (high beam) button is physically held down.
 // Same polling strategy as highBeamState.
 volatile bool highBeamState = false;
 
@@ -583,17 +627,20 @@ volatile int gaugeRaw[4] = {0, 0, 0, 0};
 //  ambiguity about when the GPIO level is sampled.
 // ════════════════════════════════════════════════════════════
 
-// ISR for the GPIO 18 button (LED 5 controller). State is read by neoTask.
+// ISR for the GPIO 37 button (LED 5 controller). State is read by neoTask.
 void IRAM_ATTR isr_btn5() { /* state read by neoTask polling */ }
 
-// ISR for the GPIO 21 button (LED 6 controller). State is read by neoTask.
+// ISR for the GPIO 36 button (LED 6 controller). State is read by neoTask.
 void IRAM_ATTR isr_btn6() { /* state read by neoTask polling */ }
 
-// ISR for the GPIO 41 button (LED 7 controller). State is read by neoTask.
+// ISR for the GPIO 40 button (LED 7 controller). State is read by neoTask.
 void IRAM_ATTR isr_btn7() { /* state read by neoTask polling */ }
 
-// ISR for the GPIO 38 button (LED 8 controller). State is read by neoTask.
+// ISR for the GPIO 34 button (LED 8 controller). State is read by neoTask.
 void IRAM_ATTR isr_btn8() { /* state read by neoTask polling */ }
+
+// ISR for the GPIO 39 hazard switch. State is read by turnSignalTask polling.
+void IRAM_ATTR isr_hazard() { /* state read by turnSignalTask polling */ }
 
 // ════════════════════════════════════════════════════════════
 //  EEPROM HELPERS
@@ -1300,15 +1347,40 @@ void updateSpeedTachTargets() {
 //    per second, so a full-scale jump takes roughly 1.5-2 s.
 // ════════════════════════════════════════════════════════════
 
+// Reads one ADS1015 single-ended channel with a timeout.
+// The library's readADC_SingleEnded() waits FOREVER for the conversion to
+// finish, so if the ADS1015 is missing or the I2C bus glitches, the whole
+// stepper task (pots, speed and tach) freezes. This version gives up after
+// ADS_READ_TIMEOUT_MS. Returns true and fills 'out' on success.
+bool adsReadChannel(uint8_t channel, int16_t &out) {
+  static const uint16_t MUX[4] = {
+    ADS1X15_REG_CONFIG_MUX_SINGLE_0, ADS1X15_REG_CONFIG_MUX_SINGLE_1,
+    ADS1X15_REG_CONFIG_MUX_SINGLE_2, ADS1X15_REG_CONFIG_MUX_SINGLE_3
+  };
+  if (!adsOk || channel > 3) return false;
+  ads.startADCReading(MUX[channel], /*continuous=*/false);
+  uint32_t start = millis();
+  while (!ads.conversionComplete()) {
+    if ((millis() - start) > ADS_READ_TIMEOUT_MS) return false;
+    delayMicroseconds(200);
+  }
+  out = ads.getLastConversionResults();
+  return true;
+}
+
 // Reads potentiometer slot i (0=Oil,1=Fuel,2=Temp,3=Batt — see POT_PINS),
 // low-pass filters it, and converts it to a target position in half-steps
 // for that gauge's stepper. Also updates gaugeAngle[i] / gaugePosition[i]
 // so neoTask's LED-color logic keeps working unchanged.
 // potSmooth[] must be a 4-element float array persisted by the caller.
 int32_t readGaugeTarget(int i, float potSmooth[4]) {
-  // Raw ADC reading from the ADS1015 (12-bit single-ended → range 0-4095
-  // with GAIN_ONE, same scale the rest of this code already expects).
-  int raw = ads.readADC_SingleEnded(POT_PINS[i]);
+  // Raw ADC reading from the ADS1015 (single-ended → range 0-2047 with
+  // GAIN_ONE). On a failed read, keep the needle where it is.
+  int16_t raw16;
+  if (!adsReadChannel(POT_PINS[i], raw16)) {
+    return stepperTarget[POT_STEPPER_INDEX[i]];
+  }
+  int raw = raw16;
   gaugeRaw[i] = raw;
 
   // Exponential moving-average filter to smooth out ADC/wiper noise so the
@@ -1352,10 +1424,13 @@ void stepperTask(void *param) {
   // first reading so the gauges don't glitch on power-up.
   static float potSmooth[4];
   for (int i = 0; i < 4; i++) {
-    potSmooth[i] = (float)ads.readADC_SingleEnded(POT_PINS[i]);
+    int16_t v = 0;
+    adsReadChannel(POT_PINS[i], v);   // stays 0 if the ADS1015 is missing
+    potSmooth[i] = (float)v;
   }
 
   int potCounter = 0;
+  uint32_t lastAdsRetryMs = millis();
 
   // Timers for the Speed/Tach frequency update and its serial readout.
   uint32_t lastFreqMs      = millis();
@@ -1363,8 +1438,25 @@ void stepperTask(void *param) {
 
   // Infinite loop — FreeRTOS tasks must never return, so they loop forever.
   for (;;) {
+    // ── ADS1015 missing? Retry it every ADS_RETRY_MS ──
+    if (!adsOk && (millis() - lastAdsRetryMs) >= ADS_RETRY_MS) {
+      lastAdsRetryMs = millis();
+      if (ads.begin(ADS1015_ADDR)) {
+        ads.setGain(GAIN_ONE);
+        adsOk = true;
+        Serial.println("[ADS1015] found — pot gauges active");
+        for (int i = 0; i < 4; i++) {        // re-seed the smoothing filters
+          int16_t v = 0;
+          adsReadChannel(POT_PINS[i], v);
+          potSmooth[i] = (float)v;
+        }
+      } else {
+        Serial.println("[ADS1015] NOT responding at 0x48 — pot gauges disabled");
+      }
+    }
+
     // ── Oil, Fuel, Temp, Batt: update targets from the pots ──
-    if (potCounter == 0) {
+    if (potCounter == 0 && adsOk) {
       for (int i = 0; i < 4; i++) {
         int32_t newTarget = readGaugeTarget(i, potSmooth);
         int     idx       = POT_STEPPER_INDEX[i];
@@ -1377,7 +1469,7 @@ void stepperTask(void *param) {
         }
       }
     }
-    gaugesValid = true;   // first pot pass is done; gauge alerts (LEDs + beeps) are now meaningful
+    if (adsOk) gaugesValid = true;   // first pot pass is done; gauge alerts (LEDs + beeps) are now meaningful
     potCounter = (potCounter + 1) % POT_EVERY;
 
     // ── Speed, Tach: follow the measured VSS and tach signal frequencies ──
@@ -1465,6 +1557,10 @@ void neoTask(void *param) {
     lowBeamState = (digitalRead(BTN_LED7_PIN) == HIGH); //true = low beams on
     highBeamState = (digitalRead(BTN_LED8_PIN) == HIGH);  //true = high beams on
 
+    // PLACEHOLDER inputs: read so the states are available, not yet acted on.
+    brakeState     = (digitalRead(BRAKE_PIN)      == HIGH);  // TODO: brake indicator
+    tripResetState = (digitalRead(TRIP_RESET_PIN) == HIGH);  // TODO: trip odometer reset
+
     // ── LEDs 1–4 (indices 0–3): gauge proximity indicators ──
 
     for (int i = 0; i < 4; i++) {
@@ -1514,13 +1610,13 @@ void neoTask(void *param) {
 
     // ── LEDs 7–8 (indices 6–7): hardware interrupt button indicators ──
 
-    // LED 7 (index 6) is controlled exclusively by the GPIO 46 button interrupt.
+    // LED 7 (index 6) is controlled exclusively by the GPIO 40 button interrupt.
     // When lowBeamState is true (button held), the LED lights blue (BTN_LED_COLOR).
     // When lowBeamState is false (button released), 0 turns the LED fully off.
     strip.setPixelColor(6, lowBeamState ? HEADLIGHT_LED_COLOR : 0);
     strip.setPixelColor(10, lowBeamState ? BACKLIGHT_LED_COLOR : 0);
 
-    // LED 8 (index 7) is controlled exclusively by the GPIO 38 button interrupt.
+    // LED 8 (index 7) is controlled exclusively by the GPIO 34 button interrupt.
     // Same active-LOW logic: blue while pressed, off while released.
     strip.setPixelColor(7, highBeamState ? HEADLIGHT_LED_COLOR : 0);
     strip.setPixelColor(10, highBeamState ? BACKLIGHT_LED_COLOR : 0);
@@ -1542,42 +1638,55 @@ void turnSignalTask(void *pvParameters) {
   // Clear the strip and push the blank state before entering the main loop.
   strip.clear();
   strip.show();
-  
+
+  // Shared flash phase for both turn LEDs. Using ONE phase (instead of a
+  // separate toggle per side) keeps the left and right lamps flashing in
+  // perfect sync when the hazards are on, at the same FLASH_INTERVAL_MS rate.
+  bool flashPhase = false;
+
   for (;;) {
-    // ── LEDs 5–6 (indices 4–5): hardware interrupt button indicators ──
-    // Reads the current state of the Left and Right turn signals
-    // Only one can be ON at any time based on the physical desgin of the switch
-    // Both can be OFF at the same time
-    bool prevAnyOn = leftLedOn || rightLedOn;   // lamp state before this flash step
-    leftTurnState  = (digitalRead(BTN_LED5_PIN) == HIGH);
-    rightTurnState = (digitalRead(BTN_LED6_PIN) == HIGH);
+    // ── LEDs 5–6 (indices 4–5): turn signal / hazard indicators ──
+    // Only one turn signal can be ON at a time (physical switch design);
+    // the hazard switch is independent and can be on with either.
+    leftTurnState  = (digitalRead(BTN_LED5_PIN)   == HIGH);
+    rightTurnState = (digitalRead(BTN_LED6_PIN)   == HIGH);
+    hazardState    = (digitalRead(BTN_HAZARD_PIN) == HIGH);
 
-    // LED 5 (index 4) is controlled exclusively by the GPIO 18 button interrupt.
-    // When leftTurnState is true (button held), the LED lights green (BTN_LED_COLOR).
-    // When leftTurnState is false (button released), 0 turns the LED fully off.
-    if (leftTurnState) {/*if left turn signal is ON*/
-      leftLedOn = !leftLedOn;
-      strip.setPixelColor(4, leftLedOn ? TURN_LED_COLOR : 0);
-    } else {/*if left turn signal is OFF*/
-      leftLedOn = false;
-      strip.setPixelColor(4, 0);
-    }
+    bool anyActive = leftTurnState || rightTurnState || hazardState;
+    bool prevPhase = flashPhase;
 
-    // LED 6 (index 5) is controlled exclusively by the GPIO 21 button interrupt.
-    // Same active-LOW logic: green while pressed, off while released.
-    if (rightTurnState) {/*if right thurn signal is ON*/
-      rightLedOn = !rightLedOn;
-      strip.setPixelColor(5, rightLedOn ? TURN_LED_COLOR : 0);
-    } else {/*if right turn signal is OFF*/
-      rightLedOn = false;
-      strip.setPixelColor(5, 0);
-    }
+    // Advance the flash on every interval while anything is active.
+    // When everything is off, reset so the next activation starts with the
+    // lamp turning ON immediately (same feel as the original code).
+    flashPhase = anyActive ? !flashPhase : false;
 
-    // Tick-tock: while a signal is engaged, TICK (high) as the lamp turns ON
-    // and TOCK (low) as it turns OFF. Releasing the switch makes no sound.
-    bool nowAnyOn = leftLedOn || rightLedOn;
-    if ((leftTurnState || rightTurnState) && nowAnyOn != prevAnyOn) {
-      audioTurnClick(nowAnyOn);
+    // Which lamps flash:
+    //   Hazards on          -> both lamps
+    //   Hazards off         -> only the lamp for the active turn signal
+    bool leftFlashing  = hazardState || leftTurnState;
+    bool rightFlashing = hazardState || rightTurnState;
+
+    // Color, per side:
+    //   Hazards on AND this side's turn signal on -> purple
+    //   Anything else                             -> green (normal)
+    // e.g. hazards + right turn: right flashes purple, left flashes green.
+    uint32_t leftColor  = (hazardState && leftTurnState)  ? HAZARD_TURN_LED_COLOR
+                                                          : TURN_LED_COLOR;
+    uint32_t rightColor = (hazardState && rightTurnState) ? HAZARD_TURN_LED_COLOR
+                                                          : TURN_LED_COLOR;
+
+    leftLedOn  = leftFlashing  && flashPhase;
+    rightLedOn = rightFlashing && flashPhase;
+
+    // LED 5 (index 4) = left, LED 6 (index 5) = right.
+    strip.setPixelColor(4, leftLedOn  ? leftColor  : 0);
+    strip.setPixelColor(5, rightLedOn ? rightColor : 0);
+
+    // Tick-tock: while a signal or the hazards are engaged, TICK (high) as the
+    // lamps turn ON and TOCK (low) as they turn OFF. Hazards produce one click
+    // per flash (both lamps share the phase). Switching off makes no sound.
+    if (anyActive && flashPhase != prevPhase) {
+      audioTurnClick(flashPhase);
     }
 
     strip.show();
@@ -1764,14 +1873,14 @@ void setup() {
 
   // Initialize the ADS1015 at its I2C address (0x48 = ADDR pin tied to GND).
   Serial.println("Init ADS1015 for gauge pots...");
-  if (!ads.begin(ADS1015_ADDR)) {
+  adsOk = ads.begin(ADS1015_ADDR);
+  if (!adsOk) {
     Serial.println("  WARNING: ADS1015 not found at 0x48 — check wiring!");
   }
 
-  // Set the programmable gain to ±4.096V full-scale. This keeps the 3.3V
-  // pot signal well within range while using as much of the ADC's 12-bit
-  // resolution as possible (the default gain's ±6.144V range would waste
-  // roughly half the ADC's counts on voltages the pots never produce).
+  // Set the programmable gain to ±4.096V full-scale (2047 counts = 4.096 V
+  // single-ended). Keeps a 3.3V pot signal in range with good resolution.
+  // NOTE: the ADS1015 inputs must never go above its own VDD + 0.3 V.
   ads.setGain(GAIN_ONE);
 
   // ── Backlight ON ──
@@ -1912,27 +2021,37 @@ void setup() {
 
   Serial.println("Init button interrupts...");
 
-  // Configure GPIO 18 as an input with the internal pull-up resistor enabled.
+  // Configure GPIO 37 as an input with the internal pull-up resistor enabled.
   // INPUT_PULLUP holds the pin HIGH when the button is open, so connecting the
   // other side of the button to GND naturally pulls it LOW when pressed —
   // no external resistor required.
   pinMode(BTN_LED5_PIN, INPUT);
 
-  // Configure GPIO 21 with the same input pull-up arrangement for the LED 6 button.
+  // Configure GPIO 36 with the same input pull-up arrangement for the LED 6 button.
   pinMode(BTN_LED6_PIN, INPUT);
 
   pinMode(BTN_LED7_PIN, INPUT);
   pinMode(BTN_LED8_PIN, INPUT);  
 
-  // Attach the ISR for LED 5's button on GPIO 18.
+  // Hazard switch input (HIGH = hazards on), same convention as the turn inputs.
+  pinMode(BTN_HAZARD_PIN, INPUT);
+
+  // PLACEHOLDER inputs (not yet implemented beyond reading the pin state).
+  pinMode(BRAKE_PIN, INPUT);
+  pinMode(TRIP_RESET_PIN, INPUT);
+
+  // Attach the ISR for LED 5's button on GPIO 37.
   // digitalPinToInterrupt() translates the GPIO number to the correct hardware
   // interrupt number for this MCU — always use it instead of hard-coding the value.
   // CHANGE fires on both falling (press) and rising (release) edges so the volatile
   // btn5State always reflects the actual live state of the button.
   attachInterrupt(digitalPinToInterrupt(BTN_LED5_PIN), isr_btn5, CHANGE);
 
-  // Attach the ISR for LED 6's button on GPIO 21 using the same strategy.
+  // Attach the ISR for LED 6's button on GPIO 36 using the same strategy.
   attachInterrupt(digitalPinToInterrupt(BTN_LED6_PIN), isr_btn6, CHANGE);
+
+  // Hazard switch on GPIO 39 using the same strategy.
+  attachInterrupt(digitalPinToInterrupt(BTN_HAZARD_PIN), isr_hazard, CHANGE);
 
   // ── VSS and tach signal inputs ──
   // Pull-down so an unconnected input reads as "no signal" (0 Hz) instead of
